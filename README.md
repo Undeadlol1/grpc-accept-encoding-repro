@@ -1,37 +1,30 @@
-# grpc_server refuses a gzip call when `grpc-accept-encoding` has spaces
+# Elixir gRPC server fails gzip calls from Python, C++ and Ruby clients
 
-`grpc_server` 1.1.0 answers `INTERNAL` to a gzip call when the server compresses
-the reply and the client lists the encodings it accepts with a space after each
-comma:
+**Problem:** these clients send the header with spaces:
 
     grpc-accept-encoding: identity, deflate, gzip
 
-grpc-core clients (Python, C++, Ruby) send the list this way. The Elixir client
-and grpc-js send it without spaces, so they are not affected.
+`grpc_server` 1.1.0 does not find `gzip` in that list, so a gzip reply fails.
 
-## Run it
+## See it yourself
+
+You only need Elixir:
 
     elixir repro.exs
 
-One file: it starts a server with `compressors: [GRPC.Compressor.Gzip]` whose
-handler calls `GRPC.Server.set_compressor/2`, then sends the same gzip call
-twice, changing only the spaces in `grpc-accept-encoding`.
+It starts a small server and sends the same gzip call twice:
 
 ```
-grpc-accept-encoding: identity,deflate,gzip
-  grpc-status:  0 (OK)
-  grpc-encoding of the reply: gzip
-  grpc-message:
+1. grpc-accept-encoding: identity,deflate,gzip
+   OK
 
-grpc-accept-encoding: identity, deflate, gzip
-  grpc-status:  13 (FAILED)
-  grpc-encoding of the reply: gzip
-  grpc-message: A unaccepted encoding gzip is set, valid are: identity, deflate, gzip
+2. grpc-accept-encoding: identity, deflate, gzip
+   FAILED (grpc-status 13): A unaccepted encoding gzip is set, valid are: identity, deflate, gzip
+
+Bug reproduced: call 2 fails only because of the spaces.
 ```
 
-The message says gzip is not accepted and lists gzip as accepted.
-
-With a real Python client:
+## With a real Python client
 
     elixir repro.exs --serve
     pip install grpcio && python3 client.py
@@ -41,24 +34,22 @@ no compression: INTERNAL: A unaccepted encoding gzip is set, valid are: identity
 gzip: INTERNAL: A unaccepted encoding gzip is set, valid are: identity, deflate, gzip
 ```
 
-Both fail: the server compresses every reply here, and grpc-core sends the
-spaced list on every call.
-
-## Cause
+## Why
 
 `grpc_server/lib/grpc/server/adapters/cowboy/handler.ex` splits the header on
-`","` and keeps the spaces, so the list holds `" gzip"` and never `"gzip"`:
+`","` and keeps the spaces. The list holds `" gzip"`, never `"gzip"`:
 
 ```elixir
-accepted_encodings =
-  case :cowboy_req.header("grpc-accept-encoding", req) do
-    s when is_binary(s) -> String.split(s, ",")
-    _ -> []
-  end
-
-if compressor && !Enum.member?(accepted_encodings, compressor.name()) do
+String.split(s, ",")
 ```
+
+It only happens when the server compresses the reply
+(`GRPC.Server.set_compressor/2`).
 
 ## Fix
 
-Trim each name: `String.split(s, ",") |> Enum.map(&String.trim/1)`.
+Trim each name:
+
+```elixir
+s |> String.split(",") |> Enum.map(&String.trim/1)
+```

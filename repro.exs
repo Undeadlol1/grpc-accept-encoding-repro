@@ -1,7 +1,8 @@
 # Run: elixir repro.exs
 #
-# A gzip call is refused when the client lists the encodings it accepts with
-# spaces after the commas, as grpc-core clients (Python, C++, Ruby) do.
+# Shows that grpc_server 1.1.0 fails a gzip call when the client writes
+# "identity, deflate, gzip" (with spaces) in the grpc-accept-encoding header.
+# Python, C++ and Ruby clients write it that way.
 
 Mix.install([
   {:grpc_server, "1.1.0"},
@@ -77,6 +78,8 @@ defmodule Repro do
   end
 
   def run do
+    Logger.configure(level: :warning)
+
     {:ok, _supervisor} =
       Supervisor.start_link(
         [{GRPC.Server.Supervisor, endpoint: Greeter.Endpoint, port: @port, start_server: true}],
@@ -88,28 +91,27 @@ defmodule Repro do
       Process.sleep(:infinity)
     end
 
-    results =
-      for accept_encoding <- ["identity,deflate,gzip", "identity, deflate, gzip"] do
-        reply = call(accept_encoding)
-        status = reply["grpc-status"]
+    without_spaces = call("identity,deflate,gzip")
+    with_spaces = call("identity, deflate, gzip")
 
-        IO.puts("""
-        grpc-accept-encoding: #{accept_encoding}
-          grpc-status:  #{status}#{if status == "0", do: " (OK)", else: " (FAILED)"}
-          grpc-encoding of the reply: #{reply["grpc-encoding"] || "none"}
-          grpc-message: #{reply["grpc-message"] && URI.decode(reply["grpc-message"])}
-        """)
+    IO.puts("""
 
-        status
-      end
+    The same gzip call, sent twice. Only the spaces in one header differ.
 
-    if results == ["0", "0"] do
-      IO.puts("Not reproduced: both calls succeeded.")
-    else
-      IO.puts("Reproduced: the same call fails only because of the spaces after the commas.")
-      System.halt(1)
-    end
+    1. grpc-accept-encoding: identity,deflate,gzip
+       #{describe(without_spaces)}
+
+    2. grpc-accept-encoding: identity, deflate, gzip
+       #{describe(with_spaces)}
+
+    #{if with_spaces["grpc-status"] == "0", do: "Bug not reproduced: both calls worked.", else: "Bug reproduced: call 2 fails only because of the spaces."}
+    """)
   end
+
+  defp describe(%{"grpc-status" => "0"}), do: "OK"
+
+  defp describe(reply),
+    do: "FAILED (grpc-status #{reply["grpc-status"]}): #{URI.decode(reply["grpc-message"] || "")}"
 end
 
 Repro.run()
